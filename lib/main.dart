@@ -47,6 +47,7 @@ void main() async {
   await initializeDateFormatting('id_ID', null);
   await initializeDateFormatting('en_US', null);
 
+  pantauOffsetServer();
   pantauDataSensorTanpaUI();
 
   const AndroidInitializationSettings initializationSettingsAndroid =
@@ -131,6 +132,18 @@ class MyApp extends StatelessWidget {
   }
 }
 
+// ---- Koreksi selisih jam HP vs server Firebase (untuk perhitungan delay) ----
+int _serverOffsetMs = 0;       // selisih jam server - jam HP (ms)
+int _tsServerTerakhir = 0;     // timestamp_server terakhir yang dicatat (anti duplikat)
+
+bool _eventAwalDilewati = false; // event pertama = nilai lama yang tersimpan di database, bukan data baru
+
+void pantauOffsetServer() {
+  FirebaseDatabase.instance.ref('.info/serverTimeOffset').onValue.listen((e) {
+    _serverOffsetMs = (e.snapshot.value as num?)?.toInt() ?? 0;
+  });
+}
+
 void pantauDataSensorTanpaUI() {
   final DatabaseReference dbRef = FirebaseDatabase.instance.ref();
 
@@ -139,10 +152,23 @@ void pantauDataSensorTanpaUI() {
 
     if (data != null && data is Map) {
       DateTime waktuHp = DateTime.now();
+
+      // Lewati event duplikat (event awal saat listener dipasang / reconnect)
+      final dynamic tsRaw = data['timestamp_server'];
+      final int tsFirebase = (tsRaw is num) ? tsRaw.toInt() : 0;
+      if (tsFirebase != 0 && tsFirebase == _tsServerTerakhir) return;
+      _tsServerTerakhir = tsFirebase;
+      // Buang event pertama setelah listener dipasang: isinya data terakhir di database (bisa berjam-jam lalu)
+      if (!_eventAwalDilewati) {
+        _eventAwalDilewati = true;
+        return;
+      }
       
       String clientTimestampLengkap = "${waktuHp.year}-${waktuHp.month.toString().padLeft(2, '0')}-${waktuHp.day.toString().padLeft(2, '0')} "
                                      "${waktuHp.hour.toString().padLeft(2, '0')}:${waktuHp.minute.toString().padLeft(2, '0')}:${waktuHp.second.toString().padLeft(2, '0')}";
       int receivedAtEpoch = waktuHp.millisecondsSinceEpoch;
+      // Waktu terima yang sudah dikoreksi ke jam server
+      int receivedAtServerEpoch = receivedAtEpoch + _serverOffsetMs;
 
       var suhu = data['suhu'] ?? 0;
       var kelembapan = data['kelembapan'] ?? 0;
@@ -158,7 +184,9 @@ void pantauDataSensorTanpaUI() {
           String headerCsv = const ListToCsvConverter().convert([
             [
               "Client Timestamp (Phone)", 
-              "Received At (Epoch)", 
+              "Received At (Epoch)",
+              "Received At (Server Time)",
+              "Server Offset (ms)", 
               "Firebase Timestamp", 
               "Temperature (C)", 
               "Humidity (%)", 
@@ -172,6 +200,8 @@ void pantauDataSensorTanpaUI() {
         List<dynamic> barisBaru = [
           clientTimestampLengkap,
           receivedAtEpoch,
+          receivedAtServerEpoch,
+          _serverOffsetMs,
           timestampFirebase,
           suhu,
           kelembapan,
